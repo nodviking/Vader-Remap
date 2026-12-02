@@ -31,12 +31,21 @@ function mockInvoke(cmd, args) {
 }
 
 // ---------- data ----------
+// The Windows build also runs this UI (preview it in a browser with ?win).
+const IS_WIN = /Windows/i.test(navigator.userAgent) || location.search.includes("win");
 const BUTTON_NAMES = { 0: "Left click", 1: "Right click", 2: "Wheel click", 3: "Back (side)", 4: "Forward (side)" };
 const buttonName = (b) => BUTTON_NAMES[b] ?? `Extra button ${b + 1}`;
 
 const MOD_ORDER = ["ctrl", "alt", "shift", "cmd", "fn"];
-const MOD_GLYPH = { cmd: "⌘", shift: "⇧", ctrl: "⌃", alt: "⌥", fn: "fn" };
-const MOD_LABEL = { cmd: "⌘ Cmd", shift: "⇧ Shift", ctrl: "⌃ Ctrl", alt: "⌥ Option", fn: "fn" };
+// On Windows "cmd" is the Windows key.
+const MOD_GLYPH = IS_WIN
+  ? { cmd: "Win", shift: "Shift", ctrl: "Ctrl", alt: "Alt", fn: "fn" }
+  : { cmd: "⌘", shift: "⇧", ctrl: "⌃", alt: "⌥", fn: "fn" };
+const MOD_LABEL = IS_WIN
+  ? { cmd: "Win", shift: "Shift", ctrl: "Ctrl", alt: "Alt", fn: "fn" }
+  : { cmd: "⌘ Cmd", shift: "⇧ Shift", ctrl: "⌃ Ctrl", alt: "⌥ Option", fn: "fn" };
+const MOD_BUTTONS = IS_WIN ? ["ctrl", "shift", "alt", "cmd"] : ["cmd", "shift", "ctrl", "alt"];
+const PRIMARY_MOD = IS_WIN ? "ctrl" : "cmd";
 
 const KEYS = [
   ..."abcdefghijklmnopqrstuvwxyz".split(""),
@@ -45,10 +54,14 @@ const KEYS = [
   "space", "return", "tab", "escape", "delete", "forwarddelete",
   "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
   "-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "`",
+  ...(IS_WIN ? ["volumeup", "volumedown", "mute", "playpause", "nexttrack", "prevtrack", "browserback", "browserforward"] : []),
 ];
 const KEY_GLYPH = {
   space: "Space", return: "↩ Return", tab: "⇥ Tab", escape: "Esc", delete: "⌫", forwarddelete: "⌦",
   up: "↑", down: "↓", left: "←", right: "→", home: "Home", end: "End", pageup: "PgUp", pagedown: "PgDn",
+  volumeup: "Volume up", volumedown: "Volume down", mute: "Mute", playpause: "Play/Pause",
+  nexttrack: "Next track", prevtrack: "Previous track", browserback: "Browser back", browserforward: "Browser forward",
+  ...(IS_WIN ? { return: "Enter", tab: "Tab", delete: "Backspace", forwarddelete: "Delete" } : {}),
 };
 const keyLabel = (k) => KEY_GLYPH[k] ?? k.toUpperCase();
 
@@ -63,6 +76,9 @@ function codeToKey(code) {
     ArrowLeft: "left", ArrowRight: "right", Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown",
     Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";",
     Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`",
+    AudioVolumeUp: "volumeup", AudioVolumeDown: "volumedown", AudioVolumeMute: "mute",
+    MediaPlayPause: "playpause", MediaTrackNext: "nexttrack", MediaTrackPrevious: "prevtrack",
+    BrowserBack: "browserback", BrowserForward: "browserforward",
   })[code] ?? null;
 }
 
@@ -70,7 +86,7 @@ const sc = (label, key, modifiers = [], hold = false) => ({ label, action: { typ
 const cmd = (label, command) => ({ label, action: { type: "command", command } });
 const mb = (label, button) => ({ label, action: { type: "mouse_button", button } });
 
-const PRESETS = [
+const MAC_PRESETS = [
   ["Editing", [sc("Copy", "c", ["cmd"]), sc("Paste", "v", ["cmd"]), sc("Cut", "x", ["cmd"]), sc("Undo", "z", ["cmd"]),
     sc("Redo", "z", ["cmd", "shift"]), sc("Select all", "a", ["cmd"]), sc("Save", "s", ["cmd"])]],
   ["Browser", [sc("Back", "[", ["cmd"]), sc("Forward", "]", ["cmd"]), sc("New tab", "t", ["cmd"]),
@@ -93,6 +109,24 @@ const PRESETS = [
     sc("Hold V (push-to-talk)", "v", [], true), sc("Hold Tab (scoreboard)", "tab", [], true)]],
   ["Mouse", [mb("Middle click", 2), mb("Back button", 3), mb("Forward button", 4), mb("Right click", 1), mb("Left click", 0)]],
 ];
+
+const WIN_PRESETS = [
+  ["Editing", [sc("Copy", "c", ["ctrl"]), sc("Paste", "v", ["ctrl"]), sc("Cut", "x", ["ctrl"]), sc("Undo", "z", ["ctrl"]),
+    sc("Redo", "y", ["ctrl"]), sc("Select all", "a", ["ctrl"]), sc("Save", "s", ["ctrl"])]],
+  ["Browser", [sc("Back", "left", ["alt"]), sc("Forward", "right", ["alt"]), sc("New tab", "t", ["ctrl"]),
+    sc("Close tab", "w", ["ctrl"]), sc("Reopen closed tab", "t", ["ctrl", "shift"]), sc("Next tab", "tab", ["ctrl"]),
+    sc("Previous tab", "tab", ["ctrl", "shift"]), sc("Reload", "f5")]],
+  ["Windows", [sc("Task View", "tab", ["cmd"]), sc("Show desktop", "d", ["cmd"]),
+    sc("Desktop on the left", "left", ["ctrl", "cmd"]), sc("Desktop on the right", "right", ["ctrl", "cmd"]),
+    sc("Search", "s", ["cmd"]), sc("Screenshot an area", "s", ["cmd", "shift"]), sc("File Explorer", "e", ["cmd"]),
+    sc("Switch to last app", "tab", ["alt"]), sc("Close window", "f4", ["alt"])]],
+  ["Media & system", [sc("Volume up", "volumeup"), sc("Volume down", "volumedown"), sc("Mute / unmute", "mute"),
+    sc("Play / pause", "playpause"), sc("Next track", "nexttrack"), sc("Previous track", "prevtrack"),
+    cmd("Open Calculator", "start calc")]],
+  MAC_PRESETS[4],
+  MAC_PRESETS[5],
+];
+const PRESETS = IS_WIN ? WIN_PRESETS : MAC_PRESETS;
 
 // ---------- state ----------
 let cfg = null;
@@ -270,10 +304,10 @@ function renderEditor() {
   if (selected === "dpi") {
     ed.innerHTML = `
       <div class="editor-title"><h3>DPI button</h3><span class="tag">not detected yet</span></div>
-      <p class="hint">macOS hasn't seen this button yet. Click <b>Detect a button</b>, then press it.</p>
+      <p class="hint">${IS_WIN ? "Windows" : "macOS"} hasn't seen this button yet. Click <b>Detect a button</b>, then press it.</p>
       <div class="note">Many gaming mice change DPI inside the mouse itself and never tell the computer
         the button was pressed. If detection doesn't react, this button can't be remapped by any app
-        on your Mac. It will keep switching DPI as usual.</div>
+        on this computer. It will keep switching DPI as usual.</div>
       <div class="editor-actions"><button class="btn primary" id="ed-detect">Detect now</button></div>`;
     $("ed-detect").onclick = toggleDetect;
     return;
@@ -308,7 +342,7 @@ function renderEditor() {
       </div>
       <div class="row">
         <label class="field"><span>Modifiers</span>
-          <div class="mods">${["cmd", "shift", "ctrl", "alt"].map((mo) =>
+          <div class="mods">${MOD_BUTTONS.map((mo) =>
             `<button data-mod="${mo}" class="${a.modifiers?.includes(mo) ? "on" : ""}">${MOD_LABEL[mo]}</button>`).join("")}</div>
         </label>
         <label class="field"><span>Key</span><select id="ed-key">${keyOpts}</select></label>
@@ -322,8 +356,10 @@ function renderEditor() {
       </select></label>`;
   } else if (a.type === "command") {
     body = `<label class="field"><span>Shell command (runs when you press the button)</span>
-      <textarea id="ed-cmd" spellcheck="false" placeholder="open -a Spotify">${esc(a.command)}</textarea></label>
-      <p class="hint">Examples: <code>open -a Safari</code>, <code>open https://youtube.com</code>, or any <code>osascript -e '…'</code> one-liner.</p>`;
+      <textarea id="ed-cmd" spellcheck="false" placeholder="${IS_WIN ? "start notepad" : "open -a Spotify"}">${esc(a.command)}</textarea></label>
+      <p class="hint">${IS_WIN
+        ? `Runs in the Windows command prompt. Examples: <code>start notepad</code>, <code>start https://youtube.com</code>.`
+        : `Examples: <code>open -a Safari</code>, <code>open https://youtube.com</code>, or any <code>osascript -e '...'</code> one-liner.`}</p>`;
   }
 
   ed.innerHTML = `
@@ -347,7 +383,7 @@ function renderEditor() {
       const fresh = {
         default: { type: "default" },
         disabled: { type: "disabled" },
-        shortcut: { type: "shortcut", key: "c", modifiers: ["cmd"], hold: false },
+        shortcut: { type: "shortcut", key: "c", modifiers: [PRIMARY_MOD], hold: false },
         mouse_button: { type: "mouse_button", button: b === 2 ? 3 : 2 },
         command: { type: "command", command: "" },
       }[t];
@@ -482,6 +518,13 @@ window.addEventListener("keydown", (e) => {
   recording = false;
   setMapping(selected, { label: null, action: { type: "shortcut", key, modifiers, hold } });
 }, true);
+
+// ---------- platform text ----------
+if (IS_WIN) {
+  $("nav-perm").classList.add("hidden"); // Windows needs no Accessibility permission
+  $("tray-hint").textContent =
+    "Closing this window keeps the app running in the system tray. Quit it from the tray icon.";
+}
 
 // ---------- boot ----------
 async function refresh() {

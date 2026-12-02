@@ -1,5 +1,6 @@
 //! System-wide mouse hook.
 //!
+//! On Windows it uses a low-level mouse hook; see the `win` module.
 //! On macOS this installs a Quartz event tap (needs Accessibility permission). The tap
 //! sees every right/middle/side-button event before any app does, so it can swallow the
 //! click, send a keyboard shortcut instead, or turn it into a different mouse button.
@@ -98,17 +99,238 @@ pub fn event_type_for(button: u32, phase: Phase) -> u32 {
 #[cfg(target_os = "macos")]
 pub use macos::{is_running, is_trusted, start};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub use win::{is_running, is_trusted, start};
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn is_trusted(_prompt: bool) -> bool {
     false
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn is_running() -> bool {
     false
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn start() -> Result<(), String> {
-    Err("Only macOS is supported in this version".into())
+    Err("Only macOS and Windows are supported".into())
+}
+
+/// Windows: a low-level mouse hook (WH_MOUSE_LL). No permission is needed, but like
+/// every non-elevated app it cannot see clicks inside windows running as administrator.
+#[cfg(target_os = "windows")]
+mod win {
+    use super::*;
+    use crate::{keys, state};
+    use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    /// Tag stamped on input we inject, so we never remap our own output.
+    const MAGIC: usize = 0x5641_4452; // "VADR"
+
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static PRESSED: Mutex<[Option<Compiled>; 32]> = Mutex::new([const { None }; 32]);
+
+    pub fn is_running() -> bool {
+        RUNNING.load(Ordering::SeqCst)
+    }
+
+    pub fn is_trusted(_prompt: bool) -> bool {
+        true
+    }
+
+    pub fn start() -> Result<(), String> {
+        if RUNNING.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        std::thread::Builder::new()
+            .name("mouse-hook".into())
+            .spawn(move || unsafe {
+                let hook =
+                    SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), GetModuleHandleW(null()), 0);
+                if hook.is_null() {
+                    let _ = tx.send(Err("Windows refused the mouse hook".into()));
+                    return;
+                }
+                RUNNING.store(true, Ordering::SeqCst);
+                let _ = tx.send(Ok(()));
+                // The hook only fires while this thread pumps messages.
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                UnhookWindowsHookEx(hook);
+                RUNNING.store(false, Ordering::SeqCst);
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?
+    }
+
+    unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            let info = &*(lparam as *const MSLLHOOKSTRUCT);
+            // Never let a panic unwind into Windows.
+            let swallow =
+                std::panic::catch_unwind(|| handle(wparam as u32, info)).unwrap_or(false);
+            if swallow {
+                return 1;
+            }
+        }
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    }
+
+    /// Returns true when the original click must be swallowed.
+    fn handle(msg: u32, info: &MSLLHOOKSTRUCT) -> bool {
+        if info.dwExtraInfo == MAGIC {
+            return false;
+        }
+        let (button, phase) = match msg {
+            WM_RBUTTONDOWN => (1, Phase::Down),
+            WM_RBUTTONUP => (1, Phase::Up),
+            WM_MBUTTONDOWN => (2, Phase::Down),
+            WM_MBUTTONUP => (2, Phase::Up),
+            WM_XBUTTONDOWN | WM_XBUTTONUP => {
+                let b = match (info.mouseData >> 16) as u16 {
+                    x if x == XBUTTON1 as u16 => 3, // back
+                    x if x == XBUTTON2 as u16 => 4, // forward
+                    _ => return false,
+                };
+                (b, if msg == WM_XBUTTONDOWN { Phase::Down } else { Phase::Up })
+            }
+            _ => return false,
+        };
+        send(HookMsg::Button {
+            button,
+            down: phase == Phase::Down,
+        });
+
+        let action: Option<Compiled> = {
+            let mut pressed = PRESSED.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = &mut pressed[button as usize];
+            match phase {
+                Phase::Down => {
+                    let rt = state::runtime().read().unwrap_or_else(|e| e.into_inner());
+                    *slot = if rt.is_active() {
+                        rt.mappings.get(&button).cloned()
+                    } else {
+                        None
+                    };
+                    slot.clone()
+                }
+                Phase::Drag => slot.clone(),
+                Phase::Up => slot.take(),
+            }
+        };
+
+        let (effect, key_op, command) = plan(phase, action.as_ref());
+        match key_op {
+            KeyOp::None => {}
+            KeyOp::Tap(code, flags) => {
+                send_key(code, flags, true);
+                send_key(code, flags, false);
+            }
+            KeyOp::Down(code, flags) => send_key(code, flags, true),
+            KeyOp::Up(code, flags) => send_key(code, flags, false),
+        }
+        if let Some(cmd) = command {
+            send(HookMsg::RunCommand(cmd));
+        }
+        match effect {
+            Effect::Pass => false,
+            Effect::Drop => true,
+            Effect::Rewrite(target) => {
+                send_mouse(target, phase == Phase::Down);
+                true
+            }
+        }
+    }
+
+    fn key_input(vk: u16, up: bool) -> INPUT {
+        let mut flags = 0;
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        if keys::is_extended(vk) {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: MAGIC,
+                },
+            },
+        }
+    }
+
+    /// Presses (or releases) the key together with its modifiers.
+    fn send_key(vk: u16, flags: u64, down: bool) {
+        let mods: Vec<u16> = [
+            (keys::FLAG_CONTROL, 0x11u16), // VK_CONTROL
+            (keys::FLAG_SHIFT, 0x10),      // VK_SHIFT
+            (keys::FLAG_OPTION, 0x12),     // VK_MENU (Alt)
+            (keys::FLAG_COMMAND, 0x5B),    // VK_LWIN
+        ]
+        .iter()
+        .filter(|(f, _)| flags & f != 0)
+        .map(|(_, v)| *v)
+        .collect();
+        let mut inputs = Vec::with_capacity(mods.len() + 1);
+        if down {
+            inputs.extend(mods.iter().map(|m| key_input(*m, false)));
+            inputs.push(key_input(vk, false));
+        } else {
+            inputs.push(key_input(vk, true));
+            inputs.extend(mods.iter().rev().map(|m| key_input(*m, true)));
+        }
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+    }
+
+    fn send_mouse(button: u32, down: bool) {
+        let (flags, data) = match (button, down) {
+            (0, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+            (0, false) => (MOUSEEVENTF_LEFTUP, 0),
+            (1, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+            (1, false) => (MOUSEEVENTF_RIGHTUP, 0),
+            (2, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            (2, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+            (3, d) => (if d { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, XBUTTON1 as i32),
+            (4, d) => (if d { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, XBUTTON2 as i32),
+            _ => return,
+        };
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: data as _,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: MAGIC,
+                },
+            },
+        };
+        unsafe {
+            SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

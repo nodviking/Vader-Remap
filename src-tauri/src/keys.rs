@@ -1,4 +1,6 @@
-//! Key-name → macOS virtual key code tables (ANSI layout, from HIToolbox/Events.h).
+//! Key-name → virtual key code tables.
+//! macOS: ANSI layout codes from HIToolbox/Events.h. Windows: VK_* codes from WinUser.h.
+//! The FLAG_* bits are shared; on Windows FLAG_COMMAND means the Windows key.
 
 pub const FLAG_SHIFT: u64 = 0x0002_0000;
 pub const FLAG_CONTROL: u64 = 0x0004_0000;
@@ -13,12 +15,14 @@ pub fn modifier_flag(name: &str) -> Option<u64> {
         "shift" => Some(FLAG_SHIFT),
         "ctrl" | "control" => Some(FLAG_CONTROL),
         "alt" | "option" | "opt" => Some(FLAG_OPTION),
+        "win" | "windows" => Some(FLAG_COMMAND),
         "fn" => Some(FLAG_FN),
         _ => None,
     }
 }
 
 /// Returns the macOS virtual key code for a key name such as "a", "f5", "up", "space".
+#[cfg(not(target_os = "windows"))]
 pub fn keycode(name: &str) -> Option<u16> {
     let k = name.to_ascii_lowercase();
     let code = match k.as_str() {
@@ -108,11 +112,70 @@ pub fn keycode(name: &str) -> Option<u16> {
     Some(code)
 }
 
+/// Returns the Windows virtual key code (VK_*) for a key name.
+#[cfg(target_os = "windows")]
+pub fn keycode(name: &str) -> Option<u16> {
+    let k = name.to_ascii_lowercase();
+    let b = k.as_bytes();
+    if b.len() == 1 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) {
+        return Some(b[0].to_ascii_uppercase() as u16); // VK_A..VK_Z, VK_0..VK_9
+    }
+    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()) {
+        if (1..=24).contains(&n) {
+            return Some(0x6F + n); // VK_F1 = 0x70
+        }
+    }
+    let code = match k.as_str() {
+        "space" => 0x20,
+        "return" | "enter" => 0x0D,
+        "tab" => 0x09,
+        "escape" | "esc" => 0x1B,
+        "delete" | "backspace" => 0x08,
+        "forwarddelete" => 0x2E,
+        "up" => 0x26,
+        "down" => 0x28,
+        "left" => 0x25,
+        "right" => 0x27,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "-" => 0xBD,
+        "=" => 0xBB,
+        "[" => 0xDB,
+        "]" => 0xDD,
+        "\\" => 0xDC,
+        ";" => 0xBA,
+        "'" => 0xDE,
+        "," => 0xBC,
+        "." => 0xBE,
+        "/" => 0xBF,
+        "`" => 0xC0,
+        "volumeup" => 0xAF,
+        "volumedown" => 0xAE,
+        "mute" => 0xAD,
+        "playpause" => 0xB3,
+        "nexttrack" => 0xB0,
+        "prevtrack" => 0xB1,
+        "browserback" => 0xA6,
+        "browserforward" => 0xA7,
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// Windows keys that must be sent with KEYEVENTF_EXTENDEDKEY.
+#[cfg(target_os = "windows")]
+pub fn is_extended(vk: u16) -> bool {
+    matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5C | 0xA6 | 0xA7 | 0xAD..=0xB3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn known_keys() {
         assert_eq!(keycode("A"), Some(0));
         assert_eq!(keycode("up"), Some(0x7E));

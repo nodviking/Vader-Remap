@@ -146,12 +146,25 @@ fn toggle_enabled(app: &AppHandle) {
     emit_status(app);
 }
 
-fn run_command(cmd: &str) {
-    match std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(cmd)
-        .spawn()
+fn shell(cmd: &str) -> std::process::Command {
+    #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").raw_arg(cmd).creation_flags(CREATE_NO_WINDOW);
+        c
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg("-c").arg(cmd);
+        c
+    }
+}
+
+fn run_command(cmd: &str) {
+    match shell(cmd).spawn() {
         // Reap the child in the background so it doesn't linger as a zombie.
         Ok(mut child) => {
             std::thread::spawn(move || {
@@ -207,7 +220,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&status_item, &sep1, &open, &toggle, &sep2, &quit])?;
 
+    // macOS tints the black template icon itself; Windows gets the full-color app icon.
+    #[cfg(target_os = "macos")]
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+    #[cfg(not(target_os = "macos"))]
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     TrayIconBuilder::with_id("main")
         .icon(icon)
         .icon_as_template(true)
@@ -293,6 +310,7 @@ fn request_permission(app: AppHandle) -> Status {
 
 #[tauri::command]
 fn open_accessibility_settings() {
+    #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         .spawn();

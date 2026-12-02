@@ -97,6 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn compiles_shortcut() {
         let a = Action::Shortcut {
             key: "t".into(),
