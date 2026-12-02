@@ -195,10 +195,6 @@ function showPage(p) {
 }
 
 function renderNav() {
-  const n = Object.keys(cfg.mappings).length;
-  const badge = $("nav-count");
-  badge.textContent = n;
-  badge.dataset.n = n;
   $("perm-dot").className = `dot ${status.trusted ? "ok" : "bad"}`;
   $("nav-perm").title = status.trusted ? "Accessibility access granted" : "Accessibility access needed";
 }
@@ -214,15 +210,15 @@ function renderStatus() {
   $("master").checked = cfg.enabled;
 
   const pm = $("pill-mouse");
-  if (!cfg.device) { pm.className = "pill warn"; pm.textContent = "No mouse chosen"; }
-  else if (status.connected) { pm.className = "pill ok"; pm.textContent = `${cfg.device.name} connected`; }
-  else { pm.className = "pill"; pm.textContent = `${cfg.device.name} not connected`; }
+  const line = (el, cls, label, value) => { el.className = `pill ${cls}`; el.innerHTML = `${esc(label)}: <b>${esc(value)}</b>`; };
+  if (!cfg.device) line(pm, "warn", "Mouse", "none chosen");
+  else line(pm, status.connected ? "ok" : "", cfg.device.name, status.connected ? "connected" : "not connected");
 
   const ph = $("pill-hook");
-  if (!status.trusted) { ph.className = "pill bad"; ph.textContent = "Needs permission"; }
-  else if (!status.hook_running) { ph.className = "pill warn"; ph.textContent = "Starting…"; }
-  else if (status.active) { ph.className = "pill ok"; ph.textContent = "Remapping active"; }
-  else { ph.className = "pill warn"; ph.textContent = cfg.enabled ? "Paused (mouse not connected)" : "Paused"; }
+  if (!status.trusted) line(ph, "bad", "Remapping", "needs permission");
+  else if (!status.hook_running) line(ph, "warn", "Remapping", "starting");
+  else if (status.active) line(ph, "ok", "Remapping", "on");
+  else line(ph, "warn", "Remapping", cfg.enabled ? "paused, mouse not connected" : "off");
 
   $("perm-banner").classList.toggle("hidden", !!status.trusted);
 }
@@ -389,14 +385,14 @@ function renderEditor() {
 
 function renderSettings() {
   const sel = $("device-select");
-  const opts = [`<option value="">— None (remap any mouse) —</option>`];
+  const opts = [`<option value="">None (remap any mouse)</option>`];
   const seen = new Set();
   devices.forEach((d) => {
     const id = `${d.vendor_id}:${d.product_id}`;
     seen.add(id);
     const hex = `${d.vendor_id.toString(16).padStart(4, "0")}:${d.product_id.toString(16).padStart(4, "0")}`;
     const mine = cfg.device && cfg.device.vendor_id === d.vendor_id && cfg.device.product_id === d.product_id;
-    opts.push(`<option value="${id}" ${mine ? "selected" : ""}>${esc(d.name)}${d.manufacturer ? " — " + esc(d.manufacturer) : ""} (${hex})</option>`);
+    opts.push(`<option value="${id}" ${mine ? "selected" : ""}>${esc(d.name)}${d.manufacturer ? ", " + esc(d.manufacturer) : ""} (${hex})</option>`);
   });
   if (cfg.device && !seen.has(`${cfg.device.vendor_id}:${cfg.device.product_id}`)) {
     opts.push(`<option value="${cfg.device.vendor_id}:${cfg.device.product_id}" selected>${esc(cfg.device.name)} (not connected)</option>`);

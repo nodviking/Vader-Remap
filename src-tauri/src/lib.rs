@@ -93,7 +93,7 @@ fn update_tray(app: &AppHandle) {
         let _ = items.toggle.set_checked(enabled);
     }
     if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_tooltip(Some(format!("Vader Remap — {text}")));
+        let _ = tray.set_tooltip(Some(format!("Vader Remap: {text}")));
     }
 }
 
